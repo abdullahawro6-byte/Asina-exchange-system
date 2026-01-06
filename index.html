@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Exchange Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-firestore-compat.js"></script>
+
+<!-- Chart -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<style>
+body{margin:0;font-family:system-ui;background:#f3f4f6}
+.login,.app{max-width:1200px;margin:auto;padding:20px}
+.card{background:#fff;padding:15px;border-radius:10px;margin-bottom:15px}
+input,select,button{padding:10px;margin:5px;width:100%}
+button{background:#2563eb;color:#fff;border:none;border-radius:6px;cursor:pointer}
+button.red{background:#dc2626}
+table{width:100%;border-collapse:collapse}
+th,td{padding:8px;border-bottom:1px solid #ddd;text-align:center}
+.green{color:green;font-weight:bold}
+.redText{color:red;font-weight:bold}
+.hidden{display:none}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:15px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+
+<body>
+
+<!-- LOGIN -->
+<div class="login card" id="loginBox">
+<h2>Login</h2>
+<input id="email" placeholder="Email">
+<input id="password" type="password" placeholder="Password">
+<button onclick="login()">Login</button>
+<button onclick="register()">Register</button>
+</div>
+
+<!-- APP -->
+<div class="app hidden" id="appBox">
+
+<h2>Exchange Dashboard</h2>
+<button class="red" onclick="logout()">Logout</button>
+
+<div class="grid">
+<div class="card">
+<h3>Add Trade</h3>
+<select id="type">
+<option value="buy">Buy USD</option>
+<option value="sell">Sell USD</option>
+</select>
+<input id="usd" type="number" placeholder="USD Amount">
+<input id="rate" type="number" placeholder="Rate (IQD per 100 USD)">
+<button onclick="addTrade()">Save</button>
+</div>
+
+<div class="card">
+<h3>Summary</h3>
+<p>Total Profit: <b id="totalProfit">0</b></p>
+<p>Today Profit: <b id="todayProfit">0</b></p>
+<p>This Month: <b id="monthProfit">0</b></p>
+</div>
+</div>
+
+<div class="card">
+<canvas id="chart"></canvas>
+</div>
+
+<div class="card">
+<h3>Trades</h3>
+<table>
+<thead>
+<tr>
+<th>❌</th>
+<th>Profit</th>
+<th>Rate</th>
+<th>USD</th>
+<th>Type</th>
+<th>Date</th>
+</tr>
+</thead>
+<tbody id="list"></tbody>
+</table>
+</div>
+
+</div>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyASK2CzBfcB_S5G0QGOHkA8msi2W2cDYUY",
+  authDomain: "asina-exchange-system.firebaseapp.com",
+  projectId: "asina-exchange-system",
+  storageBucket: "asina-exchange-system.firebasestorage.app",
+  messagingSenderId: "475604214292",
+  appId: "1:475604214292:web:1b38230cdf68c4a1c0bd01"
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth();
+const db = firebase.firestore();
+
+let trades = [];
+let chart;
+
+// AUTH
+function login(){
+auth.signInWithEmailAndPassword(email.value,password.value)
+.catch(e=>alert(e.message));
+}
+function register(){
+auth.createUserWithEmailAndPassword(email.value,password.value)
+.catch(e=>alert(e.message));
+}
+function logout(){auth.signOut();}
+
+auth.onAuthStateChanged(u=>{
+if(u){
+loginBox.classList.add("hidden");
+appBox.classList.remove("hidden");
+listenTrades();
+}else{
+loginBox.classList.remove("hidden");
+appBox.classList.add("hidden");
+}
+});
+
+// DATA
+function addTrade(){
+const u=auth.currentUser;
+if(!u) return;
+db.collection("users").doc(u.uid)
+.collection("trades").add({
+type:type.value,
+usd:+usd.value,
+rate:+rate.value,
+date:new Date(),
+profit:0
+});
+usd.value=""; rate.value="";
+}
+
+function listenTrades(){
+const u=auth.currentUser;
+db.collection("users").doc(u.uid)
+.collection("trades").orderBy("date")
+.onSnapshot(s=>{
+trades=[];
+s.forEach(d=>trades.push({id:d.id,...d.data()}));
+calc();
+});
+}
+
+function delTrade(id){
+const u=auth.currentUser;
+db.collection("users").doc(u.uid)
+.collection("trades").doc(id).delete();
+}
+
+// FIFO PROFIT
+function calc(){
+let stack=[];
+let total=0,today=0,month=0;
+let labels=[],data=[];
+
+trades.forEach(t=>{
+let profit=0;
+let remain=t.usd;
+while(remain>0 && stack.length){
+let p=stack[0];
+let used=Math.min(p.usd,remain);
+profit+=(t.type==="sell"?(t.rate-p.rate):(p.rate-t.rate))*(used/100);
+p.usd-=used; remain-=used;
+if(p.usd===0) stack.shift();
+}
+stack.push({usd:t.usd,rate:t.rate,type:t.type});
+
+total+=profit;
+const d=new Date(t.date.seconds*1000);
+const now=new Date();
+if(d.toDateString()==now.toDateString()) today+=profit;
+if(d.getMonth()==now.getMonth()) month+=profit;
+
+labels.push(d.toLocaleDateString());
+data.push(total);
+t._profit=profit;
+});
+
+render(total,today,month,labels,data);
+}
+
+function render(total,today,month,labels,data){
+totalProfit.innerText=total.toLocaleString();
+todayProfit.innerText=today.toLocaleString();
+monthProfit.innerText=month.toLocaleString();
+
+list.innerHTML="";
+trades.forEach(t=>{
+list.innerHTML+=`
+<tr>
+<td><button class="red" onclick="delTrade('${t.id}')">X</button></td>
+<td class="${t._profit<0?'redText':'green'}">${t._profit.toLocaleString()}</td>
+<td>${t.rate}</td>
+<td>${t.usd}</td>
+<td>${t.type}</td>
+<td>${new Date(t.date.seconds*1000).toLocaleDateString()}</td>
+</tr>`;
+});
+
+if(chart) chart.destroy();
+chart=new Chart(document.getElementById("chart"),{
+type:"line",
+data:{labels,datasets:[{label:"Total Profit",data,borderWidth:2}]}
+});
+}
+</script>
+</body>
+</html>
